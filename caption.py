@@ -88,6 +88,9 @@ def main():
     ap.add_argument("--summarize", action="store_true",
                     help="video: --summary, then a plain-English summary written by a local LLM")
     ap.add_argument("--llm", default=None, help="model for --summarize (default Qwen2.5-1.5B-Instruct)")
+    ap.add_argument("--min-area", type=float, default=0.5,
+                    help="video: fraction of the picture that must change for a new scene, so "
+                         "subtitles and on-screen text don't split scenes (0 = off)")
     ap.add_argument("--max-scenes", type=int, default=100,
                     help="video, with --summary: merge similar neighbouring scenes down to this many (0 = never)")
     ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
@@ -109,7 +112,8 @@ def main():
 
         text, data = describe_scenes(
             path, lambda ims: caption_images(model, tok, cfg, ims, device, num_beams=args.beams),
-            max_scenes=args.max_scenes, progress=show, threshold=args.scene_threshold)
+            max_scenes=args.max_scenes, progress=show, threshold=args.scene_threshold,
+            min_area=args.min_area)
         if sys.stderr.isatty():
             print("\r" + " " * 40 + "\r", end="", file=sys.stderr)
         summary = None
@@ -123,7 +127,8 @@ def main():
             print(text if summary is None else f"{summary}\n\n--- scene breakdown ---\n{text}")
     elif path.suffix.lower() in VIDEO_EXT:
         if args.scenes:
-            frames, duration = sample_scenes(path, threshold=args.scene_threshold, max_frames=args.max_frames)
+            frames, duration = sample_scenes(path, threshold=args.scene_threshold, max_frames=args.max_frames,
+                                             min_area=args.min_area)
         else:
             frames, duration = sample_frames(path, args.every, args.max_frames)
         caps = caption_images(model, tok, cfg, [im for _, im in frames], device, num_beams=args.beams)

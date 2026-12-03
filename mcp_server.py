@@ -101,7 +101,7 @@ def caption_image(path: str) -> str:
 @server.tool(title="Describe video (timeline)", annotations=_hints("Describe video (timeline)"))
 def describe_video(path: str, mode: str = "scenes", scene_threshold: float = 0.3,
                    every_seconds: float = 2.0, max_frames: int = 120,
-                   merge_threshold: float = 1.0) -> str:
+                   merge_threshold: float = 1.0, min_area: float = 0.5) -> str:
     """Turn a local video into a timestamped text timeline of what is on screen.
 
     Picks frames, captions each, and merges neighbouring identical captions into
@@ -119,6 +119,8 @@ def describe_video(path: str, mode: str = "scenes", scene_threshold: float = 0.3
         every_seconds: interval mode only. Seconds between sampled frames.
         max_frames: Upper bound on frames captioned, to keep long videos fast.
         merge_threshold: Word overlap (0-1) needed to merge neighbouring captions; 1.0 = identical only.
+        min_area: scenes mode only. Fraction (0-1) of the picture that must change for a new
+            scene, so subtitles and on-screen text don't count; 0 = off.
     """
     p = _resolve(path)
     if p.suffix.lower() not in VIDEO_EXT:
@@ -126,7 +128,10 @@ def describe_video(path: str, mode: str = "scenes", scene_threshold: float = 0.3
     if mode == "scenes":
         if not 0 < scene_threshold < 1:
             raise ToolError("scene_threshold must be between 0 and 1")
-        frames, duration = sample_scenes(p, threshold=scene_threshold, max_frames=max_frames)
+        if not 0 <= min_area < 1:
+            raise ToolError("min_area must be between 0 and 1")
+        frames, duration = sample_scenes(p, threshold=scene_threshold, max_frames=max_frames,
+                                         min_area=min_area)
     elif mode == "interval":
         if every_seconds <= 0:
             raise ToolError("every_seconds must be > 0")
@@ -149,7 +154,8 @@ def describe_video(path: str, mode: str = "scenes", scene_threshold: float = 0.3
 @server.tool(title="Summarize video (scene by scene)",
              annotations=_hints("Summarize video (scene by scene)"))
 async def summarize_video(path: str, ctx: Context, scene_threshold: float = 0.3,
-                          frames_per_shot: int = 0, max_scenes: int = 100, max_shots: int = 0) -> str:
+                          frames_per_shot: int = 0, max_scenes: int = 100, max_shots: int = 0,
+                          min_area: float = 0.5) -> str:
     """Understand a local video scene by scene, so you can summarize or answer questions about it.
 
     Splits the video into shots (hard cuts and slow camera drift), captions frames from
@@ -171,6 +177,8 @@ async def summarize_video(path: str, ctx: Context, scene_threshold: float = 0.3,
             Lower it for a shorter overview of a long video.
         max_shots: Stop after this many shots (0 = no limit, the default). The result
             says clearly if the video was not covered to the end.
+        min_area: Fraction (0-1) of the picture that must change for a cut, so subtitles and
+            on-screen text appearing or changing don't split a scene; 0 = off.
     """
     p = _resolve(path)
     if p.suffix.lower() not in VIDEO_EXT:
@@ -181,6 +189,8 @@ async def summarize_video(path: str, ctx: Context, scene_threshold: float = 0.3,
         raise ToolError("frames_per_shot must be 0 (auto) or 1-5")
     if max_scenes < 0 or max_shots < 0:
         raise ToolError("max_scenes and max_shots must be >= 0")
+    if not 0 <= min_area < 1:
+        raise ToolError("min_area must be between 0 and 1")
 
     last = [0.0]
 
@@ -196,7 +206,7 @@ async def summarize_video(path: str, ctx: Context, scene_threshold: float = 0.3,
         return describe_scenes(
             p, lambda ims: caption_images(model, tok, cfg, ims, DEVICE, num_beams=BEAMS),
             frames_per_shot=frames_per_shot or None, max_scenes=max_scenes, progress=progress,
-            threshold=scene_threshold, max_shots=max_shots)
+            threshold=scene_threshold, max_shots=max_shots, min_area=min_area)
 
     await ctx.report_progress(0, None, "loading model and opening video")
     text, data = await anyio.to_thread.run_sync(work)

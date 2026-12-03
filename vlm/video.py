@@ -52,7 +52,8 @@ def sample_frames(path, every_sec=2.0, max_frames=None):
 
 
 def _signature(frame):
-    """Cheap per-frame fingerprint: 64x36 grayscale thumbnail + normalised HSV histogram."""
+    """Cheap per-frame fingerprint: 64x36 grayscale thumbnail, normalised HSV histogram, and a
+    160x90 grayscale (for changed_area)."""
     import cv2
 
     small = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
@@ -60,7 +61,47 @@ def _signature(frame):
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     hist = cv2.calcHist([hsv], [0, 1, 2], None, [8, 4, 4], [0, 180, 0, 256, 0, 256])
     cv2.normalize(hist, hist, 1.0, 0.0, cv2.NORM_L1)
-    return gray, hist
+    mid = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA),
+                       cv2.COLOR_BGR2GRAY).astype("float32")
+    return gray, hist, mid
+
+
+def changed_area(a, b, delta=0.5):
+    """Fraction (0-1) of the picture that changed between two signatures.
+
+    A pixel counts as changed when it moved by more than `delta` standard deviations of the
+    two frames' brightness taken together. Using the pair's joint contrast means a cut between
+    two dark shots still counts as a big change, while an overlay leaves the rest of the
+    picture exactly as it was. Rows that are flat in both frames (letterbox bars) are left
+    out. On real photos, subtitles change ~0-20% and even three lines of large boxed captions
+    stay under ~45%, while real cuts change ~55-80% (dark and letterboxed ones included).
+    """
+    import numpy as np
+
+    ga, gb = a[2], b[2]
+    s = float(np.concatenate([ga.ravel(), gb.ravel()]).std()) + 8.0  # +8: flat frames don't blow up noise
+    moved = np.abs(ga - gb) > delta * s
+    flat = (ga.std(axis=1) < 3) & (gb.std(axis=1) < 3) & (np.abs(ga.mean(axis=1) - gb.mean(axis=1)) < 8)
+    rows = moved[~flat] if (~flat).any() else moved
+    return float(rows.mean())
+
+
+OVERLAY_MAX_SCORE = 0.5  # overlays score at most ~0.37 on real photos; above this it's a cut anyway
+
+
+def is_cut(a, b, threshold=0.3, min_area=0.5):
+    """True when the change between signatures a and b is a new shot, not just an overlay.
+
+    Needs scene_change_score > threshold. Unless min_area is 0, a change that is not clearly
+    a cut (score < OVERLAY_MAX_SCORE) must also cover >= min_area of the picture
+    (changed_area), so subtitles and on-screen text appearing or changing don't count.
+    Clear cuts skip the area check, which also covers cuts between flat, single-colour
+    frames that look alike once contrast is normalised.
+    """
+    score = scene_change_score(a, b)
+    if score <= threshold:
+        return False
+    return min_area <= 0 or score >= OVERLAY_MAX_SCORE or changed_area(a, b) >= min_area
 
 
 def scene_change_score(a, b):
@@ -79,7 +120,8 @@ def scene_change_score(a, b):
     return 0.5 * pix + 0.5 * min(1.0, max(0.0, col))
 
 
-def sample_scenes(path, threshold=0.3, check_fps=5, min_gap=0.5, max_gap=10.0, max_frames=None):
+def sample_scenes(path, threshold=0.3, check_fps=5, min_gap=0.5, max_gap=10.0, max_frames=None,
+                  min_area=0.5):
     """Change-based sampling: keep a frame when the picture changes, not on a fixed clock.
 
     Only ~`check_fps` frames per second are decoded (the rest are skipped with grab(), so
@@ -87,7 +129,8 @@ def sample_scenes(path, threshold=0.3, check_fps=5, min_gap=0.5, max_gap=10.0, m
     frame (so slow drift still adds up); it is kept when the change score exceeds
     `threshold` and at least `min_gap` seconds passed since the last keep, or when
     `max_gap` seconds passed with no keep (so long static shots still get a timestamp).
-    The first frame is always kept.
+    The first frame is always kept. Changes covering less than `min_area` of the picture
+    (subtitles, on-screen text) don't count; see is_cut.
 
     Returns ([(time_sec, PIL.Image), ...], duration_sec), like sample_frames.
     """
@@ -108,7 +151,7 @@ def sample_scenes(path, threshold=0.3, check_fps=5, min_gap=0.5, max_gap=10.0, m
             keep = True
         else:
             gap = t - last_t
-            keep = gap >= max_gap or (gap >= min_gap and scene_change_score(last_sig, sig) > threshold)
+            keep = gap >= max_gap or (gap >= min_gap and is_cut(last_sig, sig, threshold, min_area))
         if keep:
             frames.append((t, _to_pil(frame)))
             last_sig, last_t = sig, t

@@ -100,6 +100,74 @@ def check_scene_summary():
               + "; shot limit and condensing work")
 
 
+def _texture(seed, tint, size):
+    """A photo-like frame: smooth colour blobs + fine noise, tinted, so cuts look like real cuts."""
+    import cv2
+    import numpy as np
+
+    w, h = size
+    r = np.random.default_rng(seed)
+    base = cv2.resize(r.integers(0, 255, (6, 10, 3), dtype=np.uint8), (w, h), interpolation=cv2.INTER_CUBIC)
+    img = cv2.addWeighted(base, 0.6, np.full_like(base, tint), 0.4, 0)
+    return cv2.add(img, r.integers(0, 25, (h, w, 3), dtype=np.uint8))
+
+
+def _overlay(img, lines):
+    """Burn in large boxed caption lines (TikTok style): the hardest kind of overlay for cuts."""
+    import cv2
+
+    out, (h, w) = img.copy(), img.shape[:2]
+    for j, text in enumerate(lines):
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.6, 4)
+        x, y = (w - tw) // 2, 110 + j * (th + 30)
+        cv2.rectangle(out, (x - 12, y - th - 14), (x + tw + 12, y + 14), (0, 0, 0), -1)
+        cv2.putText(out, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 255), 4)
+    return out
+
+
+def check_subtitles():
+    """Subtitles and big on-screen text changing every 2 s must not split a shot; a real cut must.
+
+    Also checks that the frames picked for captioning avoid a pop-up overlay when a clean
+    frame is nearby.
+    """
+    import cv2
+    import numpy as np
+
+    from vlm.scenes import detect_shots
+
+    fps, size = 30, (640, 360)
+    a, b = _texture(1, (200, 120, 40), size), _texture(2, (30, 90, 220), size)
+    big = ["THIS IS THE MOMENT", "WHEN HE REALISED", "IT WAS TOO LATE"]  # ~40% of the picture
+    subs = [[], big, ["IT WAS TOO LATE"], ["WAIT FOR IT", "WAIT", "OKAY"], [], big]
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "subs.avi"
+        out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, size)
+        for k, lines in enumerate(subs):            # shot 1: 0-12 s, overlay changes every 2 s
+            frame = _overlay(a, lines) if lines else a
+            for _ in range(2 * fps):
+                out.write(frame)
+        pop = range(int(1.6 * fps), int(2.4 * fps))   # shot 2: 12-16 s, real cut, pop-up 1.6-2.4 s
+        for k in range(4 * fps):
+            out.write(_overlay(b, ["POP UP TEXT", "HERE"]) if k in pop else b)
+        out.release()
+
+        old, _ = detect_shots(path, min_area=0)     # whole-frame score alone: overlays look like cuts
+        shots, _ = detect_shots(path, frames_per_shot=3)
+        starts = [s for s, _, _ in shots]
+        assert len(old) > 2, f"test overlay too weak to fool the old detector: {len(old)} shots"
+        assert len(shots) == 2 and 0 <= starts[1] - 12.0 <= 0.4, starts
+        # shot 2's middle pick lands near the pop-up; a clean frame nearby is chosen instead
+        picked = [t - 12.0 for t, _ in shots[1][2]]
+        for t, im in shots[1][2]:
+            px = np.asarray(im)
+            h, w = px.shape[:2]
+            band = px[int(0.25 * h):int(0.55 * h), int(0.25 * w):int(0.75 * w)]
+            assert (band.max(axis=2) < 20).mean() < 0.1, f"picked the pop-up overlay at {t:.1f}s"
+        print(f"ok: subtitles, {len(old)} shots before the overlay check, {len(shots)} after "
+              f"(cut at {starts[1]:.1f}s); shot 2 picks at " + ", ".join(f"{t:.1f}s" for t in picked))
+
+
 def check_mcp_tools(model, tok, cfg, device):
     """Call every MCP tool by name through a real MCP client, using the model trained above."""
     import asyncio
@@ -173,6 +241,7 @@ def main():
     # 2b. Video frame sampling on a synthetic video with hard cuts.
     check_video_sampling()
     check_scene_summary()
+    check_subtitles()
 
     # 3. Learning: it must read color, shape AND position from pixels.
     train = ShapesDataset(20000, tok, cfg, seed=1)

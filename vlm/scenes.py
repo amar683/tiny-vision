@@ -12,7 +12,7 @@ Visual only for now: no audio or speech.
 import re
 from collections import Counter
 
-from .video import _open, _pos_sec, _signature, _to_pil, _ts, scene_change_score
+from .video import _open, _pos_sec, _signature, _to_pil, _ts, is_cut
 
 # words that carry no content in COCO-style captions
 STOP = set("""
@@ -56,14 +56,17 @@ def video_length(path):
 
 
 def iter_shots(path, threshold=0.3, drift=0.55, check_fps=5, min_shot=1.0,
-               frames_per_shot=3, max_shots=0, info=None, progress=None):
+               frames_per_shot=3, max_shots=0, info=None, progress=None, min_area=0.5):
     """Yield shots (start, end, [(t, PIL.Image), ...]) one by one as the video is read.
 
     A new shot starts on a hard cut (change vs the previous checked frame > threshold) or
     after slow drift (change vs the shot's first frame > drift, e.g. a long pan). Shots
-    shorter than min_shot are absorbed. Up to frames_per_shot frames are picked evenly
-    from each shot. Only ~check_fps frames/s are decoded, and at most 16 small frames per
-    shot are buffered, so long and high-frame-rate videos stay cheap. Yielding shots as
+    shorter than min_shot are absorbed. A change that covers less than min_area of the
+    picture (subtitles, on-screen text) is not a cut; 0 turns that check off. Up to
+    frames_per_shot frames are picked from each shot, spread evenly, preferring frames
+    without passing overlays (see _pick_frames). Only ~check_fps frames/s are decoded, and
+    at most 16 small frames per shot are buffered, so long and high-frame-rate videos stay
+    cheap. Yielding shots as
     they close lets the caller caption and drop the images, so memory doesn't grow with
     the video's length.
 
@@ -81,9 +84,7 @@ def iter_shots(path, threshold=0.3, drift=0.55, check_fps=5, min_shot=1.0,
     truncated = False
 
     def picks():
-        n = min(frames_per_shot, len(buf))
-        return [(pt, _to_pil(f)) for pt, f in
-                (buf[round(i * (len(buf) - 1) / max(n - 1, 1))] for i in range(n))]
+        return [(pt, _to_pil(f)) for pt, f in _pick_frames(buf, frames_per_shot)]
 
     try:
         while cap.grab():
@@ -100,8 +101,8 @@ def iter_shots(path, threshold=0.3, drift=0.55, check_fps=5, min_shot=1.0,
             sig = _signature(frame)
             if start_t is None:
                 start_t, start_sig = t, sig
-            elif t - start_t >= min_shot and (scene_change_score(prev_sig, sig) > threshold
-                                              or scene_change_score(start_sig, sig) > drift):
+            elif t - start_t >= min_shot and (is_cut(prev_sig, sig, threshold, min_area)
+                                              or is_cut(start_sig, sig, drift, min_area)):
                 yield start_t, t, picks()
                 n_shots += 1
                 if max_shots and n_shots >= max_shots:
@@ -123,12 +124,38 @@ def iter_shots(path, threshold=0.3, drift=0.55, check_fps=5, min_shot=1.0,
         cap.release()
 
 
+def _pick_frames(buf, n):
+    """Pick up to n of the buffered (t, frame) pairs, spread evenly over the shot.
+
+    Each pick looks at the frames around its evenly spaced position and takes the one closest
+    to the shot's per-pixel median picture. Overlays that come and go (subtitles, pop-up
+    text) differ from that median, so the captioner sees the cleanest frame nearby.
+    """
+    import cv2
+    import numpy as np
+
+    n = min(n, len(buf))
+    if n == 0:
+        return []
+    if len(buf) <= n:
+        return list(buf)
+    small = np.stack([cv2.cvtColor(cv2.resize(f, (80, 45), interpolation=cv2.INTER_AREA),
+                                   cv2.COLOR_BGR2GRAY).astype("float32") for _, f in buf])
+    dist = np.abs(small - np.median(small, axis=0)).mean(axis=(1, 2))
+    edges = np.linspace(0, len(buf), n + 1)
+    picks = []
+    for i in range(n):  # one window per pick, so picks stay spread over the shot
+        lo, hi = int(round(edges[i])), max(int(round(edges[i + 1])), int(round(edges[i])) + 1)
+        picks.append(buf[lo + int(np.argmin(dist[lo:hi]))])
+    return picks
+
+
 def detect_shots(path, threshold=0.3, drift=0.55, check_fps=5, min_shot=1.0,
-                 frames_per_shot=3, max_shots=0):
+                 frames_per_shot=3, max_shots=0, min_area=0.5):
     """All shots at once: ([(start, end, [(t, PIL.Image), ...]), ...], duration). See iter_shots."""
     info = {}
     shots = list(iter_shots(path, threshold, drift, check_fps, min_shot, frames_per_shot,
-                            max_shots, info))
+                            max_shots, info, min_area=min_area))
     return shots, info.get("duration", 0.0)
 
 
