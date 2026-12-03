@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 from PIL import Image
 
-from vlm import Captioner, ModelConfig, WordTokenizer
+from vlm import Captioner, ModelConfig, load_tokenizer
 from vlm.data import image_transform
 from vlm.video import build_timeline, format_timeline, sample_frames, sample_scenes
 
@@ -51,7 +51,7 @@ def load_run(run_dir, device):
     missing = [k for k in missing if k != "head.weight"]  # tied to tok.weight; may be omitted
     if missing or unexpected:
         raise RuntimeError(f"checkpoint mismatch: missing={missing} unexpected={unexpected}")
-    return model.to(device).eval(), WordTokenizer.load(run / "tokenizer.json"), cfg
+    return model.to(device).eval(), load_tokenizer(run / "tokenizer.json"), cfg
 
 
 @torch.no_grad()

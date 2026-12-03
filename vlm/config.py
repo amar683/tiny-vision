@@ -3,7 +3,8 @@ from dataclasses import dataclass, asdict, replace
 
 @dataclass
 class ModelConfig:
-    # Vision encoder (ViT). "scratch" = our own ViT; "dinov2-small" = frozen pretrained DINOv2-S/14
+    # Vision encoder (ViT). "scratch" / "vit-tiny" = our own ViT; "dinov2-small" = frozen
+    # pretrained DINOv2-S/14 (v1.0 only; in v2.0 it is just the distillation teacher)
     encoder: str = "scratch"
     image_size: int = 224
     patch_size: int = 16
@@ -33,7 +34,17 @@ PRESETS = {
     # ~55M params. Overnight on the Mac, or quick on a cloud GPU.
     "small": ModelConfig(enc_dim=512, enc_depth=8, enc_heads=8,
                          dec_dim=512, dec_depth=8, dec_heads=8),
+    # v2.0, ~14.6M params, all weights ours: ViT-Tiny (patch16, 192-dim, 12 layers, ~5.5M,
+    # distilled from DINOv2-small) + 320-dim 6-layer decoder over a 4k BPE vocab.
+    "v2": ModelConfig(encoder="vit-tiny", enc_dim=192, enc_depth=12, enc_heads=3,
+                      dec_dim=320, dec_depth=6, dec_heads=5, vocab_size=4096),
+    # fallback if v2 misses the CIDEr gate: ~10M ViT (256-dim, 12 layers), ~19M total
+    "v2-vit10m": ModelConfig(encoder="vit-tiny", enc_dim=256, enc_depth=12, enc_heads=4,
+                             dec_dim=320, dec_depth=6, dec_heads=5, vocab_size=4096),
 }
+
+# encoder-only configs used by distill.py (decoder fields unused)
+ENCODER_PRESETS = {"vit-tiny": "v2", "vit-10m": "v2-vit10m"}
 
 
 def get_config(name: str, **overrides) -> ModelConfig:

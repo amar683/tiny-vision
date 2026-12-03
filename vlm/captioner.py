@@ -9,7 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .encoder import build_encoder
-from .layers import Block, init_weights
+from .layers import Block, RMSNorm, init_weights
 
 
 class Projector(nn.Module):
@@ -36,7 +36,7 @@ class Captioner(nn.Module):
         self.img_type = nn.Parameter(torch.zeros(1, 1, cfg.dec_dim))
         self.blocks = nn.ModuleList(
             [Block(cfg.dec_dim, cfg.dec_heads, cfg.dropout) for _ in range(cfg.dec_depth)])
-        self.norm = nn.RMSNorm(cfg.dec_dim)
+        self.norm = RMSNorm(cfg.dec_dim)
         self.head = nn.Linear(cfg.dec_dim, cfg.vocab_size, bias=False)
 
         for m in (self.adapter, self.tok, self.blocks, self.head):

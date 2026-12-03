@@ -3,6 +3,20 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+class RMSNorm(nn.RMSNorm):
+    """RMSNorm computed in float32 (same weights/keys as nn.RMSNorm).
+
+    Under fp16 autocast (Kaggle T4s have no bf16) x**2 overflows once activations pass
+    ~256, so normalize in float32 and cast back. Identical output for float32 inputs.
+    """
+
+    def forward(self, x):
+        x32 = x.float()
+        eps = self.eps if self.eps is not None else torch.finfo(torch.float32).eps
+        y = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + eps)
+        return (y * self.weight.float()).to(x.dtype)
+
+
 class Attention(nn.Module):
     def __init__(self, dim, heads, dropout):
         super().__init__()
@@ -47,9 +61,9 @@ class Block(nn.Module):
 
     def __init__(self, dim, heads, dropout):
         super().__init__()
-        self.n1 = nn.RMSNorm(dim)
+        self.n1 = RMSNorm(dim)
         self.attn = Attention(dim, heads, dropout)
-        self.n2 = nn.RMSNorm(dim)
+        self.n2 = RMSNorm(dim)
         self.mlp = SwiGLU(dim)
         self.drop = nn.Dropout(dropout)
 

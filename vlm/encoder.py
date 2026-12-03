@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .layers import Block, init_weights
+from .layers import Block, RMSNorm, init_weights
 
 
 def sincos_1d(n, dim):
@@ -49,7 +49,7 @@ class VisionEncoder(nn.Module):
         self.register_buffer("time", sincos_1d(cfg.max_frames, cfg.enc_dim)[None, :, None], persistent=False)
         self.blocks = nn.ModuleList(
             [Block(cfg.enc_dim, cfg.enc_heads, cfg.dropout) for _ in range(cfg.enc_depth)])
-        self.norm = nn.RMSNorm(cfg.enc_dim)
+        self.norm = RMSNorm(cfg.enc_dim)
 
         self.apply(init_weights)
 
@@ -57,19 +57,25 @@ class VisionEncoder(nn.Module):
     def tokens_per_frame(self):
         return (self.grid // self.pool) ** 2
 
+    def features(self, pixels):
+        """(N, 3, H, W) -> full-resolution patch tokens (N, grid*grid, enc_dim), before pooling.
+
+        Used directly by distill.py (matched against the teacher's patch features)."""
+        N = pixels.size(0)
+        g, p = self.grid, self.patch_size
+        x = pixels.reshape(N, 3, g, p, g, p).permute(0, 2, 4, 1, 3, 5)  # (N, g, g, 3, p, p)
+        x = self.patch(x.reshape(N, g * g, 3 * p * p)) + self.pos     # (N, g*g, D)
+        for blk in self.blocks:
+            x = blk(x)
+        return self.norm(x)
+
     def forward(self, pixels):
         """pixels: (B, 3, H, W) image or (B, T, 3, H, W) clip -> (B, T * tokens_per_frame, enc_dim)."""
         if pixels.dim() == 4:
             pixels = pixels.unsqueeze(1)
         B, T = pixels.shape[:2]
         assert T <= self.max_frames, f"got {T} frames, max is {self.max_frames}"
-
-        g, p = self.grid, self.patch_size
-        x = pixels.reshape(B * T, 3, g, p, g, p).permute(0, 2, 4, 1, 3, 5)  # (B*T, g, g, 3, p, p)
-        x = self.patch(x.reshape(B * T, g * g, 3 * p * p)) + self.pos     # (B*T, g*g, D)
-        for blk in self.blocks:
-            x = blk(x)
-        x = self.norm(x)
+        x = self.features(pixels.flatten(0, 1))
 
         if self.pool > 1:
             g = self.grid
@@ -143,6 +149,8 @@ class PretrainedEncoder(nn.Module):
 
 
 def build_encoder(cfg, load_weights=False):
-    if cfg.encoder == "scratch":
-        return VisionEncoder(cfg)
-    return PretrainedEncoder(cfg, load_weights=load_weights)
+    """"scratch" / "vit-tiny" = our own ViT (all weights ours); "dinov2-small" = v1.0's frozen
+    DINOv2. In v2.0 DINOv2 is only a training-time teacher (distill.py), never shipped."""
+    if cfg.encoder in PRETRAINED:
+        return PretrainedEncoder(cfg, load_weights=load_weights)
+    return VisionEncoder(cfg)

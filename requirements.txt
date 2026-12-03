@@ -6,3 +6,4 @@ opencv-python-headless
 numpy
 mcp>=2.3
 transformers
+av

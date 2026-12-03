@@ -25,6 +25,7 @@ dependencies = [
     "huggingface_hub",
     "safetensors",
     "mcp>=2.3",
+    "av",
 ]
 
 [project.optional-dependencies]

@@ -9,6 +9,8 @@ hf_export/
 *.pt
 *.safetensors
 *.gguf
+manifest.json.gz
+eval_log.jsonl
 
 # Media and logs
 *.mp4
